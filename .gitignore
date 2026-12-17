@@ -1,0 +1,29 @@
+# Binaries
+/poker
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Tests, coverage, profiling
+*.test
+*.out
+coverage.*
+*.coverprofile
+*.prof
+
+# Local workspace and env
+go.work
+go.work.sum
+.env
+.env.*
+!.env.example
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
