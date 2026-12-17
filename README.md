@@ -23,24 +23,31 @@ poker rm feature-auth                       # tear it all down
 Each environment is reachable by hostname:
 
 ```
-web.main.myapp.localhost
-web.feature-auth.myapp.localhost
+myapp.poker.localhost                        # main
+feature-auth.myapp.poker.localhost           # a branch
+api.feature-auth.myapp.poker.localhost       # a specific service on that branch
 ```
+
+The pattern is `[service.][branch.]project.poker.localhost`. Leaving out the service gets you the default one (usually `web`), and leaving out the branch gets you main.
 
 ## Design
 
-poker is written in Go. It drives `git` and `docker compose`, and runs one shared proxy per project.
+poker is written in Go. It drives `git` and `docker compose`, and runs one shared proxy per machine, since all projects share port 80 and the `poker.localhost` suffix.
 
 ```
-shared, one per project         per worktree
-┌──────────────────────┐        ┌─────────────────────┐
-│ poker proxy          │◀──────▶│ web, api, worker    │
-│  - HTTP by hostname  │        │ + localhost sidecars│
-│  - PG db rewriting   │        │ own network         │
-│ postgres             │        └─────────────────────┘
-│  - myapp             │
-│  - myapp_feature_auth│
-└──────────────────────┘
+one per machine
+┌──────────────────────┐
+│ poker proxy          │
+│  - HTTP by hostname  │
+│  - PG db rewriting   │
+└──────────┬───────────┘
+           │
+one per project                 per worktree
+┌──────────┴───────────┐        ┌─────────────────────┐
+│ postgres             │◀──────▶│ web, api, worker    │
+│  - myapp             │        │ + localhost sidecars│
+│  - myapp_feature_auth│        │ own network         │
+└──────────────────────┘        └─────────────────────┘
 ```
 
 Services are either **per-worktree** (your code) or **shared** (infrastructure). poker generates the Compose config for each environment and never modifies your compose file.
