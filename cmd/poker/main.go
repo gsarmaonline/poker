@@ -12,6 +12,7 @@ import (
 const usage = `poker: git worktree, for Docker
 
 usage:
+  poker init                 write a poker.yaml based on your compose file
   poker up                   start the environment for the current worktree
   poker add <branch> [--db <database>=<shared|fork>]...
                              create a worktree for <branch> and start it
@@ -61,6 +62,8 @@ func run(args []string) error {
 		rest = pos
 	}
 	switch {
+	case cmd == "init" && len(rest) == 0:
+		return m.Init()
 	case cmd == "up" && len(rest) == 0:
 		return m.Up()
 	case cmd == "ls" && len(rest) == 0:

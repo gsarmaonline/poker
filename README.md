@@ -20,7 +20,14 @@ You need Go 1.24+, git and Docker with Compose v2.
 go build -o poker ./cmd/poker   # in a clone of this repo
 ```
 
-Add a `poker.yaml` next to your `compose.yaml`:
+In your app's repo, run:
+
+```sh
+poker init
+poker up
+```
+
+`poker init` reads your `compose.yaml` and writes a `poker.yaml`: it exposes services that publish a port, forks Postgres, and shares things like Redis. Check what it wrote, or write one yourself:
 
 ```yaml
 project: myapp
@@ -156,6 +163,7 @@ databases:
 - [x] Prototype the Postgres rewriting proxy (`cmd/pgproxy`, tested against Postgres 17 with and without PgBouncer by `e2e/run.sh`)
 - [x] Worktrees, per-environment networks, hostname routing, `shared` databases
 - [x] `fork` mode for Postgres
+- [x] `poker init` to generate `poker.yaml` from a compose file
 - [ ] `localhost` and `host.docker.internal` interception
 - [ ] `dedicated` mode
 - [ ] Adopting data from an existing Compose volume

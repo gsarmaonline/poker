@@ -8,6 +8,9 @@ proj=pokere2e
 cleanup() {
   docker rm -f $POKER_PROXY_NAME >/dev/null 2>&1
   for p in feature-auth ui main shared; do
+    ids=$(docker ps -aq --filter "label=com.docker.compose.project=poker-initapp--$p")
+    [ -n "$ids" ] && docker rm -f $ids >/dev/null 2>&1
+    docker network rm "poker-initapp--$p" "poker-initapp--${p}_default" >/dev/null 2>&1
     ids=$(docker ps -aq --filter "label=dev.poker.env=poker-$proj--$p")
     [ -n "$ids" ] && docker rm -f $ids >/dev/null 2>&1
     ids=$(docker ps -aq --filter "label=com.docker.compose.project=poker-$proj--$p")
@@ -38,6 +41,25 @@ psql_db() { docker exec "poker-$proj--shared-postgres-1" psql -XtA -U dev -d "$1
 psql_in() { psql_db myapp "$1"; }
 app_sql() { # env, database, sql: run from inside that environment's web container
   docker exec "poker-$proj--$1-web-1" psql -XtA -d "$2" -c "$3" 2>&1; }
+
+echo "== init, then up, with no editing"
+mkdir "$tmp/initapp" && cd "$tmp/initapp"
+cat > compose.yaml <<'YAML'
+services:
+  web:
+    image: python:3.12-alpine
+    working_dir: /app
+    ports: ["39124:3000"]
+    volumes: ["./:/app"]
+    command: python -m http.server 3000
+YAML
+echo "hello from init" > index.html
+git init -q -b main .
+check "init writes the web port" "web: 3000" "$(poker init)"
+check "init won't overwrite poker.yaml" "already exists" "$(poker init 2>&1)"
+poker up >/dev/null 2>&1
+check "up works with the generated config" "hello from init" "$(get initapp.poker.localhost "hello from init")"
+poker rm main >/dev/null 2>&1
 
 mkdir "$tmp/app" && cd "$tmp/app"
 cat > compose.yaml <<'YAML'
