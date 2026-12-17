@@ -2,7 +2,7 @@
 
 `git worktree`, for Docker.
 
-> **Status: design stage.** Nothing is implemented yet. This README describes what we plan to build, and details will change.
+> **Status: early.** Worktree environments, hostname routing and `shared` databases work. `fork` and `dedicated` databases, and `localhost` / `host.docker.internal` interception, are not built yet. See the [roadmap](#roadmap).
 
 ## The problem
 
@@ -10,7 +10,48 @@
 
 poker gives each worktree its own running copy of your app, with its own hostname and, if you want, its own data.
 
-## Planned usage
+## Try it
+
+You need Go 1.24+, git and Docker with Compose v2.
+
+```sh
+go build -o poker ./cmd/poker   # in a clone of this repo
+```
+
+Add a `poker.yaml` next to your `compose.yaml`:
+
+```yaml
+project: myapp
+expose:
+  web: 3000          # service: port it listens on inside the container
+copy: [.env]         # untracked files to copy into new worktrees
+databases:
+  app:
+    service: postgres
+    mode: shared     # the only mode implemented so far
+```
+
+Then:
+
+```sh
+poker up                  # main, at http://myapp.poker.localhost
+poker add feature-auth    # http://feature-auth.myapp.poker.localhost
+poker ls
+poker rm feature-auth     # removes containers, volumes and the worktree; keeps the branch
+```
+
+If something else is using port 80, run `POKER_PORT=8088 poker up`. poker remembers the port.
+
+Current limitations:
+
+- Host `ports` are dropped for per-worktree services, and all of them join a single network. Custom networks and `network_mode` aren't supported.
+- `poker rm` deletes the environment's own named volumes, and ignored files inside a worktree that poker created. It never deletes shared services' data.
+
+Tests: `go test ./...`, and `e2e/poker.sh` for the full run against Docker.
+
+## Where this is going
+
+The full CLI, including database modes that are not built yet:
 
 ```sh
 poker add feature-auth                      # worktree + containers + database
@@ -101,12 +142,14 @@ databases:
 
 ## Roadmap
 
-1. Prototype the Postgres rewriting proxy, including TLS and connection poolers (the riskiest piece)
-2. Worktrees, per-environment networks, hostname routing, `shared` databases
-3. `fork` mode for Postgres
-4. `dedicated` mode
-5. Lifecycle commands: `stop`, `start`, `reset`, `prune`
-6. Later: other database engines, copy-on-write forks for large databases
+- [x] Prototype the Postgres rewriting proxy (`cmd/pgproxy`, tested against Postgres 17 with and without PgBouncer by `e2e/run.sh`)
+- [x] Worktrees, per-environment networks, hostname routing, `shared` databases
+- [ ] `fork` mode for Postgres, by wiring the proxy into `poker add`
+- [ ] `localhost` and `host.docker.internal` interception
+- [ ] `dedicated` mode
+- [ ] Adopting data from an existing Compose volume
+- [ ] Lifecycle commands: `stop`, `start`, `reset`, `prune`
+- [ ] Later: other database engines, copy-on-write forks for large databases
 
 ## License
 

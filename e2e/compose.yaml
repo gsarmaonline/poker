@@ -1,0 +1,65 @@
+name: poker-e2e
+x-app: &app
+  image: postgres:17-alpine
+  entrypoint: ["sleep", "infinity"]
+  init: true
+  environment:
+    # Deliberately identical in both environments.
+    PGHOST: postgres
+    PGDATABASE: myapp
+    PGUSER: dev
+    PGPASSWORD: devpass
+    PGSSLMODE: disable
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: dev
+      POSTGRES_PASSWORD: devpass
+      POSTGRES_DB: myapp_base
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "dev", "-d", "myapp_base"]
+      interval: 1s
+      retries: 30
+  bouncer:
+    image: edoburu/pgbouncer:latest
+    environment:
+      DB_HOST: db
+      DB_USER: dev
+      DB_PASSWORD: devpass
+      DB_NAME: "*"
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+    networks: [backend]
+    depends_on:
+      db: {condition: service_healthy}
+  proxy:
+    image: alpine:3.20
+    volumes:
+      - ${WORK:?}:/work:ro
+    command:
+      - /work/pgproxy
+      - -upstream=${UPSTREAM:-db:5432}
+      - -tls-cert=/work/cert.pem
+      - -tls-key=/work/key.pem
+      - -route=10.213.1.0/24=myapp:myapp_feature_a
+      - -route=10.213.2.0/24=myapp:myapp_feature_b
+    networks:
+      backend: {}
+      env-a: {aliases: [postgres]}
+      env-b: {aliases: [postgres]}
+    depends_on:
+      db: {condition: service_healthy}
+  app-a:
+    <<: *app
+    networks: [env-a]
+  app-b:
+    <<: *app
+    networks: [env-b]
+networks:
+  backend: {}
+  env-a:
+    ipam: {config: [{subnet: 10.213.1.0/24}]}
+  env-b:
+    ipam: {config: [{subnet: 10.213.2.0/24}]}
