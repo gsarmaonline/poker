@@ -68,8 +68,18 @@ const scenes = [
         { at: 78, color: c.red, text: "Error: Bind for 0.0.0.0:3000 failed: port is already allocated" },
       ]} />
     </Scene>) },
+  { length: 150, el: (l: number) => (
+    <Scene length={l} title={<>Set up <span style={{ color: c.purple }}>poker</span> once</>}>
+      <Terminal lines={[
+        { at: 15, cmd: true, text: "poker init" },
+        { at: 36, color: c.dim, text: "wrote poker.yaml" },
+        { at: 56, color: c.blue, text: "  web       →  its own URL per branch" },
+        { at: 72, color: c.blue, text: "  postgres  →  its own copy per branch" },
+        { at: 88, color: c.blue, text: "  redis     →  shared" },
+      ]} />
+    </Scene>) },
   { length: 130, el: (l: number) => (
-    <Scene length={l} title={<>With <span style={{ color: c.purple }}>poker</span>, it's one command</>}>
+    <Scene length={l} title="Then every branch is one command">
       <Terminal lines={[
         { at: 15, cmd: true, text: "poker add feature-auth" },
         { at: 42, color: c.dim, text: "→ creating worktree ../myapp-feature-auth" },
