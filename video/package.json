@@ -1,0 +1,14 @@
+{
+  "name": "poker-video",
+  "private": true,
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "render": "remotion render src/index.ts Demo ../docs/demo.mp4 && ffmpeg -y -i ../docs/demo.mp4 -vf 'fps=12,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=none' -loop 0 ../docs/demo.gif"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.550",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.550"
+  }
+}

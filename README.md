@@ -4,6 +4,8 @@
 
 > **Status: early.** Worktree environments, hostname routing and `shared` databases work. `fork` and `dedicated` databases, and `localhost` / `host.docker.internal` interception, are not built yet. See the [roadmap](#roadmap).
 
+[![poker demo: two branches running side by side, each at its own URL](docs/demo.gif)](docs/demo.mp4)
+
 ## The problem
 
 `git worktree` lets you check out several branches side by side. But if your app runs on Docker Compose, those checkouts still fight over the same ports, container names and database. Run a migration on a feature branch and you've broken `main`.
