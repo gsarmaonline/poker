@@ -84,13 +84,22 @@ const scenes = [
         <Browser at={12} url="myapp.poker.localhost" label="main" color={c.green} />
         <Browser at={30} url="feature-auth.myapp.poker.localhost" label="feature-auth" color={c.purple} />
       </div>
-      <Appear at={65}><div style={{ fontSize: 27, color: c.dim }}>Running side by side. Postgres and Redis run once, shared.</div></Appear>
+      <Appear at={65}><div style={{ fontSize: 27, color: c.dim }}>Running side by side. One Postgres for all of them.</div></Appear>
+    </Scene>) },
+  { length: 150, el: (l: number) => (
+    <Scene length={l} title="And its own database">
+      <Terminal lines={[
+        { at: 15, cmd: true, text: "# run a migration on feature-auth" },
+        { at: 48, color: c.dim, text: 'feature-auth  connects to "myapp"  →  myapp_feature_auth' },
+        { at: 70, color: c.dim, text: 'main          connects to "myapp"  →  myapp' },
+        { at: 98, color: c.green, text: "✓ main's data untouched. No config changes." },
+      ]} />
     </Scene>) },
   { length: 120, el: (l: number) => (
     <Scene length={l} title="Done with the branch?">
       <Terminal lines={[
         { at: 15, cmd: true, text: "poker rm feature-auth" },
-        { at: 43, color: c.dim, text: "→ removing containers and volumes for feature-auth" },
+        { at: 43, color: c.dim, text: "→ removing containers, volumes and forked database" },
         { at: 61, color: c.dim, text: "→ removing worktree ../myapp-feature-auth" },
         { at: 80, color: c.green, text: "✓ branch kept, shared data untouched" },
       ]} />
@@ -98,7 +107,7 @@ const scenes = [
   { length: 100, el: (l: number) => (
     <Scene length={l + 30} title={<span style={{ fontSize: 110, color: c.purple }}>poker</span>}>
       <Appear at={15}><div style={{ fontSize: 40 }}><span style={{ fontFamily: mono }}>git worktree</span>, for Docker</div></Appear>
-      <Appear at={35}><div style={{ fontSize: 25, color: c.dim }}>Next up: a database per branch</div></Appear>
+      <Appear at={35}><div style={{ fontSize: 25, color: c.dim }}>Own code, own URL, own database</div></Appear>
     </Scene>) },
 ];
 
