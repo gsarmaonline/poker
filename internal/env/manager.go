@@ -16,12 +16,13 @@ import (
 )
 
 type State struct {
-	Project        string `json:"project"`
-	Name           string `json:"name"` // "main" or the branch slug
-	Root           string `json:"root"` // the repo's main worktree
-	Worktree       string `json:"worktree"`
-	Created        bool   `json:"created"` // poker created the worktree, so rm may remove it
-	ComposeProject string `json:"compose_project"`
+	Project        string        `json:"project"`
+	Name           string        `json:"name"` // "main" or the branch slug
+	Root           string        `json:"root"` // the repo's main worktree
+	Worktree       string        `json:"worktree"`
+	Created        bool          `json:"created"` // poker created the worktree, so rm may remove it
+	ComposeProject string        `json:"compose_project"`
+	DBs            map[string]DB `json:"databases,omitempty"`
 }
 
 type Manager struct {
@@ -165,7 +166,7 @@ func (m *Manager) plan(c *Config, root, worktree, name string) (State, error) {
 			if o.Name != name {
 				return State{}, fmt.Errorf("this worktree is already running as %q; `poker rm %s` first", o.Name, o.Name)
 			}
-			s.Created = o.Created
+			s.Created, s.DBs = o.Created, o.DBs
 		}
 	}
 	return s, nil
@@ -202,10 +203,15 @@ func (m *Manager) Up() error {
 	if err != nil {
 		return err
 	}
+	if s.DBs == nil {
+		if s.DBs, err = planDBs(c, s, nil); err != nil {
+			return err
+		}
+	}
 	return m.start(c, s)
 }
 
-func (m *Manager) Add(branch string) error {
+func (m *Manager) Add(branch string, dbModes map[string]string) error {
 	root, _, err := repo()
 	if err != nil {
 		return err
@@ -226,6 +232,14 @@ func (m *Manager) Add(branch string) error {
 		return err
 	}
 	s.Created = true
+	if s.DBs != nil && len(dbModes) > 0 {
+		return fmt.Errorf("environment %q already exists; `poker rm %s` first to change its database modes", name, name)
+	}
+	if s.DBs == nil {
+		if s.DBs, err = planDBs(c, s, dbModes); err != nil {
+			return err
+		}
+	}
 	args := []string{"worktree", "add", wt, branch}
 	if _, err := output(root, "git", "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err != nil {
 		args = []string{"worktree", "add", "-b", branch, wt}
@@ -293,8 +307,12 @@ func (m *Manager) start(c *Config, s State) error {
 	if err := m.connect(network, m.proxyName); err != nil {
 		return err
 	}
+	proxied, err := proxiedServices(s.DBs)
+	if err != nil {
+		return err
+	}
 	if shared := c.SharedServices(); len(shared) > 0 {
-		project := "poker-" + c.Project + "--shared"
+		project := sharedProject(c.Project)
 		cfg, err := composeConfig(s.Root)
 		if err != nil {
 			return err
@@ -310,7 +328,22 @@ func (m *Manager) start(c *Config, s State) error {
 		if err := run(s.Root, "docker", "compose", "-p", project, "-f", file, "--project-directory", s.Root, "up", "-d", "--build", "--wait"); err != nil {
 			return fmt.Errorf("starting shared services: %w", err)
 		}
+		for _, d := range s.DBs {
+			if d.Mode == modeFork {
+				if err := m.ensureFork(s, d); err != nil {
+					return err
+				}
+			}
+		}
+		for svc, dbs := range proxied {
+			if err := m.ensureDBProxy(s, svc, dbs); err != nil {
+				return err
+			}
+		}
 		for svc := range shared {
+			if _, ok := proxied[svc]; ok {
+				continue // reached through its proxy instead
+			}
 			ids, err := output("", "docker", "ps", "-q", "--filter", "label=com.docker.compose.project="+project, "--filter", "label=com.docker.compose.service="+svc)
 			if err != nil {
 				return err
@@ -392,7 +425,7 @@ func (m *Manager) List() error {
 		return err
 	}
 	w := tabwriter.NewWriter(m.out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "PROJECT\tNAME\tSTATUS\tURL\tWORKTREE")
+	fmt.Fprintln(w, "PROJECT\tNAME\tSTATUS\tDATABASES\tURL\tWORKTREE")
 	for _, s := range all {
 		ids, err := output("", "docker", "ps", "-q", "--filter", "label=com.docker.compose.project="+s.ComposeProject)
 		if err != nil {
@@ -406,7 +439,15 @@ func (m *Manager) List() error {
 		if s.Name != "main" {
 			h = s.Name + "." + h
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.Project, s.Name, status, m.url(h), s.Worktree)
+		var dbs []string
+		for k, d := range s.DBs {
+			dbs = append(dbs, k+"="+d.Mode)
+		}
+		sort.Strings(dbs)
+		if len(dbs) == 0 {
+			dbs = []string{"-"}
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", s.Project, s.Name, status, strings.Join(dbs, ","), m.url(h), s.Worktree)
 	}
 	return w.Flush()
 }
@@ -458,6 +499,17 @@ func (m *Manager) Remove(arg string, force bool) error {
 		}
 		if err := run("", "docker", append(args, "down", "-v", "--remove-orphans")...); err != nil {
 			return fmt.Errorf("removing containers: %w", err)
+		}
+	}
+	if err := m.removeDBProxies(*s); err != nil {
+		return err
+	}
+	// Before the worktree and state go, so a failure here can be retried.
+	for _, d := range s.DBs {
+		if d.Mode == modeFork {
+			if err := m.dropFork(*s, d); err != nil {
+				return err
+			}
 		}
 	}
 	if attached, err := output("", "docker", "network", "inspect", "-f", "{{range $id, $c := .Containers}}{{$id}} {{end}}", p); err == nil {

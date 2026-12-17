@@ -2,7 +2,7 @@
 
 `git worktree`, for Docker.
 
-> **Status: early.** Worktree environments, hostname routing and `shared` databases work. `fork` and `dedicated` databases, and `localhost` / `host.docker.internal` interception, are not built yet. See the [roadmap](#roadmap).
+> **Status: early.** Worktree environments, hostname routing, and `shared` and `fork` (Postgres) databases work. `dedicated` databases, and `localhost` / `host.docker.internal` interception, are not built yet. See the [roadmap](#roadmap).
 
 [![poker demo: two branches running side by side, each at its own URL](docs/demo.gif)](docs/demo.mp4)
 
@@ -30,7 +30,11 @@ copy: [.env]         # untracked files to copy into new worktrees
 databases:
   app:
     service: postgres
-    mode: shared     # the only mode implemented so far
+    name: myapp      # each branch gets its own copy of this database
+    mode: fork       # the default
+  cache:
+    service: redis
+    mode: shared     # same data as main
 ```
 
 Then:
@@ -38,6 +42,7 @@ Then:
 ```sh
 poker up                  # main, at http://myapp.poker.localhost
 poker add feature-auth    # http://feature-auth.myapp.poker.localhost
+poker add ui --db app=shared   # a branch that uses main's database
 poker ls
 poker rm feature-auth     # removes containers, volumes and the worktree; keeps the branch
 ```
@@ -47,7 +52,11 @@ If something else is using port 80, run `POKER_PORT=8088 poker up`. poker rememb
 Current limitations:
 
 - Host `ports` are dropped for per-worktree services, and all of them join a single network. Custom networks and `network_mode` aren't supported.
-- `poker rm` deletes the environment's own named volumes, and ignored files inside a worktree that poker created. It never deletes shared services' data.
+- `poker rm` deletes the environment's own named volumes, its forked databases, and ignored files inside a worktree that poker created. It never deletes shared data, and only drops databases that it created for that environment.
+- `fork` is Postgres 13+ only, and uses `pg_dump`, so creating a branch takes as long as a dump and restore of the database. It connects as the container's `POSTGRES_USER`, which needs to be a superuser.
+- Database-level settings (`ALTER DATABASE ... SET`) and grants on the database itself are not copied into a fork.
+- On a Postgres service with a forked database, a branch can only connect to the databases listed in `poker.yaml`. Tools that connect to `postgres` or create scratch databases (`rails db:create`, Prisma's shadow database) won't work from a branch yet.
+- The database proxy doesn't serve TLS, so clients using `sslmode=require` can't connect from a branch.
 
 Tests: `go test ./...`, and `e2e/poker.sh` for the full run against Docker.
 
@@ -75,22 +84,22 @@ The pattern is `[service.][branch.]project.poker.localhost`. Leaving out the ser
 
 ## Design
 
-poker is written in Go. It drives `git` and `docker compose`, and runs one shared proxy per machine, since all projects share port 80 and the `poker.localhost` suffix.
+poker is written in Go. It drives `git` and `docker compose`, and runs one HTTP proxy per machine (all projects share a port and the `poker.localhost` suffix), plus a small database proxy per environment that has forked databases.
 
 ```
 one per machine
 ┌──────────────────────┐
-│ poker proxy          │
-│  - HTTP by hostname  │
-│  - PG db rewriting   │
+│ HTTP proxy           │
+│  routes by hostname  │
 └──────────┬───────────┘
            │
-one per project                 per worktree
-┌──────────┴───────────┐        ┌─────────────────────┐
-│ postgres             │◀──────▶│ web, api, worker    │
-│  - myapp             │        │ + localhost sidecars│
-│  - myapp_feature_auth│        │ own network         │
-└──────────────────────┘        └─────────────────────┘
+per worktree                    one per project
+┌──────────┴───────────┐        ┌──────────────────────┐
+│ web, api, worker     │        │ postgres             │
+│         │            │        │  - myapp             │
+│     db proxy ────────┼───────▶│  - myapp_feature_auth│
+│ own network          │        │                      │
+└──────────────────────┘        └──────────────────────┘
 ```
 
 Services are either **per-worktree** (your code) or **shared** (infrastructure). poker generates the Compose config for each environment and never modifies your compose file.
@@ -116,7 +125,7 @@ Each database runs in one of three modes:
 | `fork` | Same | Own database, copied from a base | Most feature work, anything with migrations | The forked database is dropped |
 | `dedicated` | Own | Own | Version upgrades, extension or config changes | Container and volume are removed |
 
-For `fork` on Postgres, poker creates a database from a template (`CREATE DATABASE ... TEMPLATE ...`). The proxy rewrites the database name in the connection's startup message, so the app keeps connecting to `myapp` and lands in `myapp_feature_auth`. No app config changes.
+For `fork` on Postgres, poker copies main's database with `pg_dump`, which works while main is running. A small proxy on the environment's network rewrites the database name in the connection's startup message, so the app keeps connecting to `myapp` and lands in `myapp_feature_auth`. No app config changes.
 
 ### Configuration
 
@@ -146,7 +155,7 @@ databases:
 
 - [x] Prototype the Postgres rewriting proxy (`cmd/pgproxy`, tested against Postgres 17 with and without PgBouncer by `e2e/run.sh`)
 - [x] Worktrees, per-environment networks, hostname routing, `shared` databases
-- [ ] `fork` mode for Postgres, by wiring the proxy into `poker add`
+- [x] `fork` mode for Postgres
 - [ ] `localhost` and `host.docker.internal` interception
 - [ ] `dedicated` mode
 - [ ] Adopting data from an existing Compose volume

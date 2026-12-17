@@ -7,7 +7,9 @@ export POKER_HOME="$tmp/home" POKER_PORT="${POKER_PORT:-18089}" POKER_PROXY_NAME
 proj=pokere2e
 cleanup() {
   docker rm -f $POKER_PROXY_NAME >/dev/null 2>&1
-  for p in main feature-auth shared; do
+  for p in feature-auth ui main shared; do
+    ids=$(docker ps -aq --filter "label=dev.poker.env=poker-$proj--$p")
+    [ -n "$ids" ] && docker rm -f $ids >/dev/null 2>&1
     ids=$(docker ps -aq --filter "label=com.docker.compose.project=poker-$proj--$p")
     [ -n "$ids" ] && docker rm -f $ids >/dev/null 2>&1
     vols=$(docker volume ls -q --filter "label=com.docker.compose.project=poker-$proj--$p")
@@ -32,7 +34,10 @@ get() { # host, expected: retries while the container comes up
     [[ "$out" == *"$2"* ]] && break; sleep 1
   done; echo "$out"
 }
-psql_in() { docker exec "poker-$proj--shared-postgres-1" psql -XtA -U dev -d myapp -c "$1" 2>&1; }
+psql_db() { docker exec "poker-$proj--shared-postgres-1" psql -XtA -U dev -d "$1" -c "$2" 2>&1; }
+psql_in() { psql_db myapp "$1"; }
+app_sql() { # env, database, sql: run from inside that environment's web container
+  docker exec "poker-$proj--$1-web-1" psql -XtA -d "$2" -c "$3" 2>&1; }
 
 mkdir "$tmp/app" && cd "$tmp/app"
 cat > compose.yaml <<'YAML'
@@ -57,7 +62,9 @@ volumes:
   scratch:
 YAML
 cat > Dockerfile <<'DOCKER'
-FROM alpine:3.20
+FROM postgres:17-alpine
+ENTRYPOINT []
+ENV PGUSER=dev PGPASSWORD=devpass PGHOST=postgres PGSSLMODE=disable
 RUN apk add --no-cache busybox-extras
 COPY index.html /www/index.html
 CMD ["httpd", "-f", "-p", "3000", "-h", "/www"]
@@ -68,7 +75,8 @@ expose:
   web: 3000
 copy: [.env]
 databases:
-  app: {service: postgres, mode: shared}
+  app: {service: postgres, name: myapp}
+  analytics: {service: postgres, name: analytics, mode: shared}
 YAML
 echo "hello from main" > index.html
 echo ".env" > .gitignore
@@ -79,7 +87,11 @@ echo "== main"
 poker up || exit 1
 check "main is served on its hostname" "hello from main" "$(get $proj.poker.localhost "hello from main")"
 psql_in "create table t(v text); insert into t values ('keep-me')" >/dev/null
+psql_in "create database analytics" >/dev/null
 docker exec poker-$proj--main-web-1 sh -c 'echo main > /scratch/owner'
+# Hold a connection to main's database open while the branch forks it.
+docker exec -d poker-$proj--main-web-1 psql -d myapp -c "select pg_sleep(600)"
+sleep 1
 
 echo "== branch"
 git branch feature/auth
@@ -93,13 +105,51 @@ check "branch is served on its hostname" "hello from auth" "$(get feature-auth.$
 check "main is unaffected" "hello from main" "$(get $proj.poker.localhost "hello from main")"
 check "copy: brings over ignored files" "SECRET=1" "$(cat "$wt/.env")"
 check "named volumes are per environment" "empty" "$(docker exec poker-$proj--feature-auth-web-1 sh -c 'cat /scratch/owner 2>/dev/null || echo empty')"
-check "branch reaches shared postgres by service name" "open" "$(docker exec poker-$proj--feature-auth-web-1 sh -c 'nc -z -w 3 postgres 5432 && echo open')"
+sleep 1
+echo "== fork"
+fork=$(app_sql feature-auth myapp "select current_database()")
+check "branch connecting to myapp lands in its fork" "myapp_feature_auth_poker_" "$fork"
+check "main connecting to myapp lands in myapp" "myapp" "$(app_sql main myapp 'select current_database()')"
+check "fork has main's data, copied while main was connected" "keep-me" "$(app_sql feature-auth myapp 'select v from t')"
+app_sql feature-auth myapp "alter table t add column branch_only int" >/dev/null
+check "branch migration doesn't touch main" "0" "$(psql_in "select count(*) from information_schema.columns where column_name='branch_only'")"
+psql_in "create table after_fork()" >/dev/null
+check "main's later changes don't reach the fork" "f" "$(app_sql feature-auth myapp "select to_regclass('after_fork') is not null")"
+app_sql feature-auth analytics "create table from_branch()" >/dev/null
+check "a shared database on the same server stays shared" "t" "$(psql_db analytics "select to_regclass('from_branch') is not null")"
+check "branch can't reach databases that aren't configured" "no route" "$(app_sql feature-auth template1 'select 1')"
+check "ls shows database modes" "analytics=shared,app=fork" "$(poker ls)"
 check "only one postgres is running" "1" "$(docker ps -q --filter label=com.docker.compose.service=postgres --filter label=com.docker.compose.project=poker-$proj--shared | wc -l | tr -d ' ')"
 check "unknown hostname is a 404" "no environment is serving" "$(curl -s -H "Host: nope.$proj.poker.localhost" http://127.0.0.1:$POKER_PORT/)"
 out="$(poker ls)"
 check "ls shows main" "http://$proj.poker.localhost:$POKER_PORT" "$out"
 check "ls shows the branch" "http://feature-auth.$proj.poker.localhost:$POKER_PORT" "$out"
 check "up is idempotent" "http://feature-auth" "$(cd "$wt" && poker up 2>&1)"
+sleep 1
+check "...and doesn't re-fork over the branch's data" "1" "$(app_sql feature-auth myapp "select count(*) from information_schema.columns where column_name='branch_only'")"
+
+echo "== --db override"
+poker add ui --db app=shared >/dev/null 2>&1
+check "--db app=shared uses main's database" "myapp" "$(app_sql ui myapp 'select current_database()')"
+poker rm ui >/dev/null 2>&1
+check "removing it leaves main's database alone" "keep-me" "$(psql_in 'select v from t')"
+
+echo "== rm only drops what poker marked"
+psql_in "comment on database \"$fork\" is 'someone else''s'" >/dev/null
+check "up refuses a fork name it doesn't own" "refusing to touch it" "$(cd "$wt" && poker up 2>&1)"
+cp "$POKER_HOME/envs/$proj--feature-auth.json" "$tmp/state.bak"
+psql_in "create database bystander" >/dev/null
+sed -i.orig "s/\"fork\": \"$fork\"/\"fork\": \"bystander\"/" "$POKER_HOME/envs/$proj--feature-auth.json"
+rm "$POKER_HOME/envs/$proj--feature-auth.json.orig"
+check "rm won't drop an unmarked database, even if state names it" "leaving database bystander in place" "$(poker rm feature-auth 2>&1)"
+check "...it still exists" "1" "$(psql_in "select count(*) from pg_database where datname='bystander'")"
+# Restore a normal environment for the remaining tests.
+psql_in "drop database \"$fork\" with (force)" >/dev/null
+poker add feature/auth >/dev/null 2>&1
+check "environment can be recreated" "hello from auth" "$(get feature-auth.$proj.poker.localhost "hello from auth")"
+
+echo "== edited config"
+sed -i.orig 's/name: myapp}/name: analytics_typo}/' poker.yaml && rm poker.yaml.orig
 
 echo "== port conflict"
 docker rm -f $POKER_PROXY_NAME >/dev/null
@@ -128,7 +178,8 @@ check "branch is kept" "feature/auth" "$(git branch --list feature/auth)"
 check "containers are gone" "0" "$(docker ps -aq --filter label=com.docker.compose.project=poker-$proj--feature-auth | wc -l | tr -d ' ')"
 check "volumes are gone" "0" "$(docker volume ls -q --filter label=com.docker.compose.project=poker-$proj--feature-auth | wc -l | tr -d ' ')"
 check "network is gone" "gone" "$(docker network inspect poker-$proj--feature-auth >/dev/null 2>&1 && echo present || echo gone)"
-check "shared data survives" "keep-me" "$(psql_in 'select v from t')"
+check "fork is dropped" "0" "$(psql_in "select count(*) from pg_database where datname='$fork'")"
+check "editing poker.yaml didn't change what rm dropped" "keep-me" "$(psql_in 'select v from t')"
 check "main still serves" "hello from main" "$(get $proj.poker.localhost "hello from main")"
 poker rm main || failed=1
 check "rm main never removes the main worktree" "hello from main" "$(cat "$tmp/app/index.html")"

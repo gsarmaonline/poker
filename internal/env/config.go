@@ -24,6 +24,7 @@ type DBConfig struct {
 	Service string `yaml:"service"`
 	Name    string `yaml:"name"`
 	Mode    string `yaml:"mode"`
+	Port    int    `yaml:"port"`
 }
 
 func LoadConfig(root string) (*Config, error) {
@@ -54,10 +55,14 @@ func LoadConfig(root string) (*Config, error) {
 		if db.Service == "" {
 			return nil, fmt.Errorf("poker.yaml: database %q needs a `service`", k)
 		}
-		// Never treat an unimplemented mode as shared: that would point a
-		// branch at main's data when the user asked for isolation.
-		if db.Mode != "shared" {
-			return nil, fmt.Errorf("poker.yaml: database %q: only `mode: shared` is implemented so far (got %q)", k, db.Mode)
+		// An omitted mode means isolation. Anything unrecognised is an error,
+		// and never falls back to sharing main's data.
+		if db.Mode == "" {
+			db.Mode = modeFork
+			c.Databases[k] = db
+		}
+		if db.Mode != modeShared && db.Mode != modeFork {
+			return nil, fmt.Errorf("poker.yaml: database %q: mode %q is not supported (use shared or fork)", k, db.Mode)
 		}
 	}
 	return c, nil
